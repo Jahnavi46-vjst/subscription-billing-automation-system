@@ -1,0 +1,15 @@
+venv/
+.env
+__pycache__/
+*.pyc
+# Pytest
+.pytest_cache/
+
+# Celery
+celerybeat-schedule
+celerybeat-schedule.*
+
+# Python compiled files
+*.pyo
+celerybeat-schedule-shm
+celerybeat-schedule-wal

@@ -1,0 +1,245 @@
+from sqlalchemy import (
+    Column, Integer, String, Numeric, DateTime, Date,
+    JSON, ForeignKey, CheckConstraint, Boolean
+)
+from sqlalchemy.sql import func
+from uuid import uuid4
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.database import Base
+
+
+# -------------------------------
+# 1. PLANS TABLE
+# -------------------------------
+class Plan(Base):
+    __tablename__ = "plans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), nullable=False)
+    price = Column(Numeric(10, 2), nullable=False)
+    billing_interval = Column(String(20), nullable=False)
+    trial_days = Column(Integer, nullable=False, default=0, server_default="0")
+    features = Column(JSON, nullable=True)
+    is_archived = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+
+# -------------------------------
+# 2. CUSTOMERS TABLE
+# -------------------------------
+class Customer(Base):
+    __tablename__ = "customers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(150), nullable=False)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    company_name = Column(String(150), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+
+# -------------------------------
+# 3. USERS TABLE
+# -------------------------------
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(150), nullable=False)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False, default="user", server_default="user")
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+
+# -------------------------------
+# 4. SUBSCRIPTIONS TABLE
+# -------------------------------
+
+class Subscription(Base):
+    __tablename__ = "subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    plan_id = Column(Integer, ForeignKey("plans.id"), nullable=False)
+
+    status = Column(String(20), nullable=False, default="trial")
+    start_date = Column(DateTime(timezone=True), nullable=False)
+    end_date = Column(DateTime(timezone=True), nullable=True)
+
+    # Pause/resume fields
+    is_paused = Column(Boolean, nullable=False, default=False, server_default="false")
+    paused_at = Column(DateTime(timezone=True), nullable=True)
+
+    status_changed_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('trial', 'active', 'past_due', 'cancelled')",
+            name="check_subscription_status"
+        ),
+    )
+
+
+# -------------------------------
+# 5. BILLING CYCLES TABLE
+# -------------------------------
+class BillingCycle(Base):
+    __tablename__ = "billing_cycles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    subscription_id = Column(
+        Integer, ForeignKey("subscriptions.id"), nullable=False
+    )
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+
+    cycle_start_date = Column(Date, nullable=False)
+    cycle_end_date = Column(Date, nullable=False)
+    renewal_date = Column(Date, nullable=False)
+
+    invoice_number = Column(String(50), nullable=True)
+    status = Column(String(20), nullable=False, default="pending")
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed')",
+            name="check_billing_cycle_status"
+        ),
+    )
+
+
+# -------------------------------
+# 6. INVOICES TABLE
+# -------------------------------
+def generate_invoice_number():
+    return f"INV-{uuid4().hex[:12].upper()}"
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_number = Column(
+        String(50),
+        unique=True,
+        nullable=False,
+        default=generate_invoice_number
+    )
+
+    subscription_id = Column(
+        Integer, ForeignKey("subscriptions.id"), nullable=False
+    )
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+
+    invoice_date = Column(DateTime(timezone=True), nullable=False)
+    due_date = Column(DateTime(timezone=True), nullable=False)
+
+    subtotal = Column(Numeric(10, 2), nullable=False)
+    tax_amount = Column(Numeric(10, 2), nullable=False, default=0)
+    total_amount = Column(Numeric(10, 2), nullable=False)
+
+    status = Column(String(20), nullable=False, default="unpaid", server_default="unpaid")
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'paid', 'unpaid', 'void')",
+            name="check_invoice_status"
+        ),
+    )
+
+
+# -------------------------------
+# 7. PAYMENTS TABLE
+# -------------------------------
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False)
+
+    payment_reference = Column(String(100), unique=True, nullable=True)
+    amount = Column(Numeric(10, 2), nullable=False)
+    payment_method = Column(String(50), nullable=False)
+
+    status = Column(String(20), nullable=False, default="pending")
+    payment_date = Column(DateTime(timezone=True), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'success', 'failed', 'refunded')",
+            name="check_payment_status"
+        ),
+    )
+
+
+# -------------------------------
+# 8. AUDIT LOGS TABLE
+# -------------------------------
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    entity_type = Column(String(30), nullable=False)
+    entity_id = Column(Integer, nullable=False)
+    action = Column(String(100), nullable=False)
+
+    old_value = Column(JSON, nullable=True)
+    new_value = Column(JSON, nullable=True)
+
+    performed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "entity_type IN ('plan', 'customer', 'subscription', 'invoice', 'payment')",
+            name="check_audit_entity_type"
+        ),
+    )
+
+

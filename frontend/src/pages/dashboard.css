@@ -1,0 +1,39 @@
+.dashboard-container {
+  min-height: 100vh;
+  background: #f1f5f9;
+}
+
+.dashboard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 40px;
+  background: white;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.dashboard-header h2 {
+  color: #1e293b;
+}
+
+.dashboard-header button {
+  padding: 10px 20px;
+  background: #dc2626;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dashboard-content {
+  text-align: center;
+  padding: 100px 20px;
+}
+
+.dashboard-content h1 {
+  color: #1e293b;
+}
+
+.dashboard-content p {
+  color: #64748b;
+}
