@@ -281,6 +281,22 @@ def test_invoice_is_generated_for_due_cycle(test_db):
     assert invoice.tax_amount == 0
     assert invoice.total_amount == 500
 
+    audit_log = (
+        test_db.query(models.AuditLog)
+        .filter(
+            models.AuditLog.entity_type == "invoice",
+            models.AuditLog.entity_id == invoice.id,
+            models.AuditLog.action == "invoice_created"
+        )
+        .first()
+    )
+
+    assert audit_log is not None
+    assert audit_log.new_value["invoice_number"] == invoice.invoice_number
+    assert audit_log.new_value["status"] == "unpaid"
+
+
+
     test_db.refresh(cycle)
     assert cycle.invoice_number == invoice.invoice_number
     assert cycle.invoice_job_triggered_at is not None

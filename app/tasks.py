@@ -71,6 +71,25 @@ def invoice_generation_hook(db, cycle, subscription, now):
     db.add(invoice)
     db.flush()
 
+    # Record invoice creation in the audit log.
+    db.add(
+        models.AuditLog(
+            entity_type="invoice",
+            entity_id=invoice.id,
+            action="invoice_created",
+            new_value={
+                "invoice_number": invoice.invoice_number,
+                "subscription_id": subscription.id,
+                "customer_id": customer.id,
+                "subtotal": str(subtotal),
+                "tax_amount": str(tax_amount),
+                "total_amount": str(total_amount),
+                "status": invoice.status
+            }
+        )
+    )
+
+
     # Store the generated invoice number in the billing cycle.
     cycle.invoice_number = invoice.invoice_number
 

@@ -1,6 +1,6 @@
 # Subscription Billing Automation System
 
-A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery, and Redis**, with a React-based frontend. The system manages subscription plans, customers, subscription lifecycles, billing cycles, and scheduled billing operations.
+A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery, and Redis**, with a React-based frontend. The system manages subscription plans, customers, subscription lifecycles, billing cycles, automated invoice generation, and scheduled billing operations.
 
 ## Project Overview
 
@@ -49,16 +49,24 @@ A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery
 - Generate billing cycles.
 - Support monthly and annual renewal dates.
 - Track pending and completed billing cycles.
+- Create subsequent billing cycles after completed cycles.
+- Prevent duplicate billing-cycle creation.
 
 ### 6. Audit Logging
 - Record important subscription-related activities for tracking and auditing.
+- Record scheduled invoice creation.
+- Store invoice details, including invoice number, subscription ID, customer ID, and billing amounts.
 
 ### 7. Scheduled Billing with Celery
 - Configure Celery with Upstash Redis.
 - Run periodic billing-cycle scans using Celery Beat.
 - Identify due pending billing cycles.
 - Skip paused, cancelled, and future-dated subscriptions.
-- Include an invoice-generation hook for future implementation.
+- Automatically generate invoices for eligible due billing cycles.
+- Prevent duplicate invoice generation during repeated scans.
+- Apply scheduled plan changes at renewal.
+- Process cancellation requests at the end of the billing period.
+- Record invoice creation in the audit log.
 
 ### 8. Authentication
 - User registration and login.
@@ -67,8 +75,15 @@ A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery
 - Frontend authentication integration.
 
 ### 9. Automated Testing
-- Pytest-based automated tests.
-- Test active due cycles, paused subscriptions, future cycles, and cancelled subscriptions.
+- Pytest-based automated test suite.
+- Test active subscriptions with due billing cycles.
+- Test paused, future-dated, and cancelled subscriptions.
+- Test next billing-cycle creation.
+- Test scheduled plan changes at renewal.
+- Test cancellation at period end.
+- Test duplicate billing-cycle prevention.
+- Test automated invoice generation and audit logging.
+- Test duplicate invoice prevention.
 
 ## Project Structure
 
@@ -196,32 +211,39 @@ Execute the test suite from the project root:
 python -m pytest -v
 ```
 
-The current automated test suite contains four tests covering:
+The automated test suite currently contains **10 tests** covering:
 
-- Processing active subscriptions with due billing cycles.
-- Skipping paused subscriptions.
-- Skipping future-dated billing cycles.
-- Skipping cancelled subscriptions.
+- Active subscriptions with due billing cycles.
+- Paused, future-dated, and cancelled subscriptions.
+- Creation of subsequent billing cycles.
+- Scheduled plan changes at renewal.
+- Cancellation at period end.
+- Duplicate billing-cycle prevention.
+- Automated invoice generation.
+- Invoice audit logging.
+- Duplicate invoice prevention.
 
 ## Milestone 1 Scope
 
-The current milestone focuses on backend architecture, database models, API development, subscription lifecycle management, scheduled billing-cycle scanning, authentication, audit logging, and automated testing.
+The milestone includes backend architecture, database models, API development, customer and plan management, subscription lifecycle management, recurring billing-cycle processing, scheduled invoice generation, authentication, audit logging, and automated testing.
 
-The invoice-generation task is currently a placeholder hook. It does not create actual invoices.
+The scheduled invoice-generation workflow has been implemented and verified using PostgreSQL and automated tests. Scheduled invoices currently use a **0% tax rate**.
 
 ## Future Enhancements
 
-The following features are planned for later milestones:
+The following features are planned for future development:
 
-- Actual invoice generation and PDF export.
+- Invoice PDF export.
 - Proration calculations.
 - Payment gateway integration and webhooks.
 - Payment retry schedules.
 - Refund processing.
-- Tax calculations.
+- Configurable tax calculations.
 - Usage-based billing.
 - Advanced React dashboard and recurring revenue analytics.
 
 ## Project Status
 
-**Milestone 1:** Core backend implementation, basic frontend authentication, scheduled billing infrastructure, and automated tests implemented.
+**Milestone 1:** Core backend implementation, basic frontend authentication, subscription lifecycle management, scheduled billing, automated invoice generation, audit logging, and automated testing implemented.
+
+**Testing Status:** All 10 automated tests passed.
