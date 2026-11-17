@@ -25,7 +25,7 @@ from app.schemas import (
     PlanCreate, PlanUpdate, PlanResponse,
     CustomerCreate, CustomerUpdate, CustomerResponse,
     SubscriptionCreate, SubscriptionResponse,
-    SubscriptionStatusUpdate, SubscriptionPlanChange,
+    SubscriptionStatusUpdate, SubscriptionPlanChange, SubscriptionCancellation,
     BillingCycleCreate, BillingCycleResponse,
     BillingCycleStatusUpdate,
     InvoiceCreate, InvoiceResponse, InvoiceStatusUpdate,
@@ -824,6 +824,10 @@ def get_subscription(
     "/subscriptions/{subscription_id}/status",
     response_model=SubscriptionResponse
 )
+@app.patch(
+    "/subscriptions/{subscription_id}/transition",
+    response_model=SubscriptionResponse
+)
 def update_subscription_status(
     subscription_id: int,
     status_data: SubscriptionStatusUpdate,
@@ -862,6 +866,8 @@ def update_subscription_status(
         if new_status == "cancelled":
             subscription.is_paused = False
             subscription.paused_at = None
+            subscription.cancel_at_period_end = False
+            subscription.scheduled_plan_id = None
 
         if old_status == "trial" and new_status == "active":
             plan = db.query(models.Plan).filter(
@@ -897,6 +903,7 @@ def update_subscription_status(
 
 
 # CHANGE SUBSCRIPTION PLAN
+
 @app.post(
     "/subscriptions/{subscription_id}/change-plan",
     response_model=SubscriptionResponse
@@ -913,16 +920,10 @@ def change_subscription_plan(
     if not subscription:
         raise HTTPException(404, "Subscription not found")
 
-    if subscription.status == "cancelled":
+    if subscription.status != "active" or subscription.is_paused:
         raise HTTPException(
             400,
-            "Cannot change the plan of a cancelled subscription"
-        )
-
-    if subscription.is_paused:
-        raise HTTPException(
-            400,
-            "Cannot change the plan of a paused subscription"
+            "Plan can only be changed for active, unpaused subscriptions"
         )
 
     new_plan = db.query(models.Plan).filter(
@@ -933,39 +934,49 @@ def change_subscription_plan(
         raise HTTPException(404, "Plan not found")
 
     if new_plan.is_archived:
-        raise HTTPException(
-            400,
-            "Cannot change to an archived plan"
-        )
+        raise HTTPException(400, "Cannot change to an archived plan")
 
     if subscription.plan_id == new_plan.id:
-        raise HTTPException(
-            400,
-            "Subscription is already using this plan"
-        )
+        raise HTTPException(400, "Subscription is already using this plan")
 
-    old_plan_id = subscription.plan_id
+    if plan_data.change_type == "next_cycle":
+        if subscription.cancel_at_period_end:
+            raise HTTPException(
+                400,
+                "Cannot schedule a plan change for a cancelling subscription"
+            )
 
-    try:
-        subscription.plan_id = new_plan.id
-        subscription.updated_at = utc_now()
+        old_scheduled = subscription.scheduled_plan_id
+        subscription.scheduled_plan_id = new_plan.id
 
         add_audit_log(
-            db,
-            "subscription",
-            subscription.id,
+            db, "subscription", subscription.id,
+            "subscription_plan_change_scheduled",
+            old_value={"scheduled_plan_id": old_scheduled},
+            new_value={"scheduled_plan_id": new_plan.id}
+        )
+    else:
+        old_plan_id = subscription.plan_id
+        subscription.plan_id = new_plan.id
+        subscription.scheduled_plan_id = None
+
+        add_audit_log(
+            db, "subscription", subscription.id,
             "subscription_plan_changed",
             old_value={"plan_id": old_plan_id},
             new_value={"plan_id": new_plan.id}
         )
 
+    subscription.updated_at = utc_now()
+
+    try:
         db.commit()
         db.refresh(subscription)
         return subscription
-
     except Exception:
         db.rollback()
         raise
+
 
 
 
@@ -1158,6 +1169,8 @@ def cancel_subscription(
         subscription.updated_at = now
         subscription.is_paused = False
         subscription.paused_at = None
+        subscription.cancel_at_period_end = False
+        subscription.scheduled_plan_id = None
 
         add_audit_log(
             db,
@@ -1175,6 +1188,55 @@ def cancel_subscription(
     except Exception:
         db.rollback()
         raise
+
+@app.post(
+    "/subscriptions/{subscription_id}/cancel-at-period-end",
+    response_model=SubscriptionResponse
+)
+def cancel_at_period_end(
+    subscription_id: int,
+    db: Session = Depends(get_db)
+):
+    subscription = db.query(models.Subscription).filter(
+        models.Subscription.id == subscription_id
+    ).first()
+
+    if not subscription:
+        raise HTTPException(404, "Subscription not found")
+
+    if subscription.status == "cancelled":
+        raise HTTPException(400, "Subscription is already cancelled")
+
+    if subscription.cancel_at_period_end:
+        raise HTTPException(400, "Cancellation is already scheduled")
+
+    if subscription.status != "active":
+        raise HTTPException(
+            400,
+            "End-of-cycle cancellation requires an active subscription"
+        )
+
+    try:
+        subscription.cancel_at_period_end = True
+        subscription.scheduled_plan_id = None
+        subscription.updated_at = utc_now()
+
+        add_audit_log(
+            db,
+            "subscription",
+            subscription.id,
+            "subscription_cancellation_scheduled",
+            new_value={"cancel_at_period_end": True}
+        )
+
+        db.commit()
+        db.refresh(subscription)
+        return subscription
+
+    except Exception:
+        db.rollback()
+        raise
+
 
 
 # =====================================================
@@ -1712,10 +1774,17 @@ def update_payment_status(
 # BILLING RUN SCAN API
 # =====================================================
 
+# =====================================================
+# BILLING RUN SCAN API
+# =====================================================
+
 @app.post("/billing/run-scan")
-def run_billing_scan():
+def run_billing_scan(as_of: date | None = None):
     try:
-        result = scan_due_billing_cycles()
+        result = scan_due_billing_cycles(
+            as_of.isoformat() if as_of else None
+        )
+
         return {
             "message": "Billing scan completed successfully",
             **result
@@ -1726,7 +1795,6 @@ def run_billing_scan():
             status_code=500,
             detail=f"Billing scan failed: {str(e)}"
         )
-
 
 # =====================================================
 # AUDIT LOG APIs

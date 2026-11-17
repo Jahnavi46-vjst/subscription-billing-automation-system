@@ -1,10 +1,10 @@
+
 from sqlalchemy import (
     Column, Integer, String, Numeric, DateTime, Date,
     JSON, ForeignKey, CheckConstraint, Boolean
 )
 from sqlalchemy.sql import func
 from uuid import uuid4
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 
@@ -21,6 +21,7 @@ class Plan(Base):
     trial_days = Column(Integer, nullable=False, default=0, server_default="0")
     features = Column(JSON, nullable=True)
     is_archived = Column(Boolean, nullable=False, default=False, server_default="false")
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
         DateTime(timezone=True),
@@ -71,7 +72,6 @@ class User(Base):
 # -------------------------------
 # 4. SUBSCRIPTIONS TABLE
 # -------------------------------
-
 class Subscription(Base):
     __tablename__ = "subscriptions"
 
@@ -79,13 +79,29 @@ class Subscription(Base):
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
     plan_id = Column(Integer, ForeignKey("plans.id"), nullable=False)
 
+    # Subscription lifecycle
     status = Column(String(20), nullable=False, default="trial")
     start_date = Column(DateTime(timezone=True), nullable=False)
     end_date = Column(DateTime(timezone=True), nullable=True)
 
-    # Pause/resume fields
+    # Pause/resume
     is_paused = Column(Boolean, nullable=False, default=False, server_default="false")
     paused_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Scheduled plan change
+    scheduled_plan_id = Column(
+        Integer,
+        ForeignKey("plans.id"),
+        nullable=True
+    )
+
+    # End-of-cycle cancellation
+    cancel_at_period_end = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false"
+    )
 
     status_changed_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -111,6 +127,7 @@ class BillingCycle(Base):
     __tablename__ = "billing_cycles"
 
     id = Column(Integer, primary_key=True, index=True)
+
     subscription_id = Column(
         Integer, ForeignKey("subscriptions.id"), nullable=False
     )
@@ -122,6 +139,12 @@ class BillingCycle(Base):
 
     invoice_number = Column(String(50), nullable=True)
     status = Column(String(20), nullable=False, default="pending")
+
+    # Scheduler idempotency tracking
+    invoice_job_triggered_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
@@ -168,7 +191,12 @@ class Invoice(Base):
     tax_amount = Column(Numeric(10, 2), nullable=False, default=0)
     total_amount = Column(Numeric(10, 2), nullable=False)
 
-    status = Column(String(20), nullable=False, default="unpaid", server_default="unpaid")
+    status = Column(
+        String(20),
+        nullable=False,
+        default="unpaid",
+        server_default="unpaid"
+    )
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
@@ -241,5 +269,3 @@ class AuditLog(Base):
             name="check_audit_entity_type"
         ),
     )
-
-

@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
@@ -6,7 +7,6 @@ import "./dashboard.css";
 function Dashboard() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
-  const [error, setError] = useState("");
 
   useEffect(() => {
     const fetchUser = async () => {
@@ -25,7 +25,7 @@ function Dashboard() {
         });
 
         setUser(response.data);
-      } catch (err) {
+      } catch {
         localStorage.removeItem("access_token");
         navigate("/login");
       }
