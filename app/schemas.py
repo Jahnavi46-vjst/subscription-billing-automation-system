@@ -47,24 +47,25 @@ class CustomerCreate(BaseModel):
     name: str
     email: str
     company_name: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class CustomerUpdate(BaseModel):
     name: Optional[str] = None
     email: Optional[str] = None
     company_name: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class CustomerResponse(BaseModel):
     id: int
     name: str
     email: str
-    company_name: Optional[str] = None
+    phone: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
-
 
 # -------------------------------
 # SUBSCRIPTION SCHEMAS
@@ -157,20 +158,25 @@ class InvoiceResponse(BaseModel):
     invoice_number: str
     subscription_id: int
     customer_id: int
-
+    customer_name: Optional[str] = None
+    customer_email: Optional[str] = None
+    customer_phone: Optional[str] = None
+    plan_name: Optional[str] = None
+    plan_billing_interval: Optional[str] = None
     invoice_date: datetime
     due_date: datetime
-
     subtotal: Decimal
     tax_amount: Decimal
+    credit_applied: Decimal
     total_amount: Decimal
-
     status: str
-
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+
 
 
 class InvoiceStatusUpdate(BaseModel):
@@ -252,6 +258,7 @@ class UserSignup(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    phone: Optional[str] = None
 
 
 class UserSignin(BaseModel):

@@ -3,7 +3,7 @@ from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jwt.exceptions import InvalidTokenError
-from app.tasks import scan_due_billing_cycles
+from app.tasks import scan_due_billing_cycles, invoice_generation_hook
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -480,7 +480,9 @@ def create_customer(
     db: Session = Depends(get_db)
 ):
     new_customer = models.Customer(
-        **customer.model_dump()
+        name=customer.name,
+        email=customer.email,
+        phone=customer.phone
     )
 
     try:
@@ -495,7 +497,7 @@ def create_customer(
             new_value={
                 "name": new_customer.name,
                 "email": new_customer.email,
-                "company_name": new_customer.company_name
+                "phone": new_customer.phone
             }
         )
 
@@ -513,7 +515,6 @@ def create_customer(
     except Exception:
         db.rollback()
         raise
-
 
 # GET ALL CUSTOMERS
 @app.get(
@@ -565,12 +566,13 @@ def update_customer(
     old_values = {
         "name": customer.name,
         "email": customer.email,
-        "company_name": customer.company_name
+        "phone": customer.phone
     }
 
     try:
-        for key, value in customer_data.model_dump().items():
-            setattr(customer, key, value)
+        customer.name = customer_data.name
+        customer.email = customer_data.email
+        customer.phone = customer_data.phone
 
         add_audit_log(
             db,
@@ -578,7 +580,11 @@ def update_customer(
             customer.id,
             "customer_updated",
             old_value=old_values,
-            new_value=customer_data.model_dump()
+            new_value={
+                "name": customer.name,
+                "email": customer.email,
+                "phone": customer.phone
+            }
         )
 
         db.commit()
@@ -595,7 +601,6 @@ def update_customer(
     except Exception:
         db.rollback()
         raise
-
 
 # PARTIAL UPDATE CUSTOMER
 @app.patch(
@@ -620,6 +625,15 @@ def partial_update_customer(
         raise HTTPException(
             400,
             "No fields provided for update"
+        )
+
+    allowed_fields = {"name", "email", "phone"}
+
+    invalid_fields = set(updates) - allowed_fields
+    if invalid_fields:
+        raise HTTPException(
+            422,
+            f"Unsupported customer fields: {', '.join(invalid_fields)}"
         )
 
     old_values = {
@@ -678,7 +692,7 @@ def delete_customer(
             old_value={
                 "name": customer.name,
                 "email": customer.email,
-                "company_name": customer.company_name
+                "phone": customer.phone
             }
         )
 
@@ -699,7 +713,6 @@ def delete_customer(
     except Exception:
         db.rollback()
         raise
-
 
 # =====================================================
 # SUBSCRIPTION APIs
@@ -773,12 +786,20 @@ def create_subscription(
         )
 
         if status == "active":
-            create_subscription_billing_cycle(
-                db,
-                subscription,
-                plan,
-                now.date()
-            )
+            cycle = create_subscription_billing_cycle(
+        db,
+        subscription,
+        plan,
+        now.date()
+    )
+            invoice_generation_hook(
+        db,
+        cycle,
+        subscription,
+        now,
+        tax_rate_percent=0
+    )
+            cycle.invoice_job_triggered_at = now
 
         db.commit()
         db.refresh(subscription)
@@ -904,6 +925,7 @@ def update_subscription_status(
 
 # CHANGE SUBSCRIPTION PLAN
 
+
 @app.post(
     "/subscriptions/{subscription_id}/change-plan",
     response_model=SubscriptionResponse
@@ -913,70 +935,213 @@ def change_subscription_plan(
     plan_data: SubscriptionPlanChange,
     db: Session = Depends(get_db)
 ):
-    subscription = db.query(models.Subscription).filter(
-        models.Subscription.id == subscription_id
-    ).first()
+    try:
+        subscription = db.query(models.Subscription).filter(
+            models.Subscription.id == subscription_id
+        ).with_for_update().first()
 
-    if not subscription:
-        raise HTTPException(404, "Subscription not found")
+        if not subscription:
+            raise HTTPException(404, "Subscription not found")
 
-    if subscription.status != "active" or subscription.is_paused:
-        raise HTTPException(
-            400,
-            "Plan can only be changed for active, unpaused subscriptions"
-        )
-
-    new_plan = db.query(models.Plan).filter(
-        models.Plan.id == plan_data.plan_id
-    ).first()
-
-    if not new_plan:
-        raise HTTPException(404, "Plan not found")
-
-    if new_plan.is_archived:
-        raise HTTPException(400, "Cannot change to an archived plan")
-
-    if subscription.plan_id == new_plan.id:
-        raise HTTPException(400, "Subscription is already using this plan")
-
-    if plan_data.change_type == "next_cycle":
-        if subscription.cancel_at_period_end:
+        if subscription.status != "active" or subscription.is_paused:
             raise HTTPException(
                 400,
-                "Cannot schedule a plan change for a cancelling subscription"
+                "Plan can only be changed for active, unpaused subscriptions"
             )
 
-        old_scheduled = subscription.scheduled_plan_id
-        subscription.scheduled_plan_id = new_plan.id
+        new_plan = db.query(models.Plan).filter(
+            models.Plan.id == plan_data.plan_id
+        ).first()
 
-        add_audit_log(
-            db, "subscription", subscription.id,
-            "subscription_plan_change_scheduled",
-            old_value={"scheduled_plan_id": old_scheduled},
-            new_value={"scheduled_plan_id": new_plan.id}
-        )
-    else:
-        old_plan_id = subscription.plan_id
-        subscription.plan_id = new_plan.id
-        subscription.scheduled_plan_id = None
+        if not new_plan:
+            raise HTTPException(404, "Plan not found")
 
-        add_audit_log(
-            db, "subscription", subscription.id,
-            "subscription_plan_changed",
-            old_value={"plan_id": old_plan_id},
-            new_value={"plan_id": new_plan.id}
-        )
+        if new_plan.is_archived:
+            raise HTTPException(400, "Cannot change to an archived plan")
 
-    subscription.updated_at = utc_now()
+        if subscription.plan_id == new_plan.id:
+            raise HTTPException(400, "Subscription is already using this plan")
 
-    try:
+        old_plan = db.query(models.Plan).filter(
+            models.Plan.id == subscription.plan_id
+        ).first()
+
+        if not old_plan:
+            raise HTTPException(404, "Current plan not found")
+
+        if plan_data.change_type == "next_cycle":
+            if subscription.cancel_at_period_end:
+                raise HTTPException(
+                    400,
+                    "Cannot schedule a plan change for a cancelling subscription"
+                )
+
+            old_scheduled = subscription.scheduled_plan_id
+            subscription.scheduled_plan_id = new_plan.id
+
+            add_audit_log(
+                db, "subscription", subscription.id,
+                "subscription_plan_change_scheduled",
+                old_value={"scheduled_plan_id": old_scheduled},
+                new_value={"scheduled_plan_id": new_plan.id}
+            )
+
+        else:
+            if old_plan.billing_interval.lower() != new_plan.billing_interval.lower():
+                raise HTTPException(
+                    400,
+                    "Immediate plan changes require matching billing intervals"
+                )
+
+            today = date.today()
+
+            current_cycle = (
+                db.query(models.BillingCycle)
+                .filter(
+                    models.BillingCycle.subscription_id == subscription.id,
+                    models.BillingCycle.cycle_start_date <= today,
+                    models.BillingCycle.cycle_end_date > today
+                )
+                .order_by(
+                    models.BillingCycle.cycle_start_date.desc()
+                )
+                .with_for_update()
+                .first()
+            )
+
+            if not current_cycle:
+                raise HTTPException(
+                    409,
+                    "No valid current billing cycle found for proration"
+                )
+
+            total_days = (
+                current_cycle.cycle_end_date -
+                current_cycle.cycle_start_date
+            ).days
+
+            remaining_days = (
+                current_cycle.cycle_end_date - today
+            ).days
+
+            if total_days <= 0 or remaining_days <= 0:
+                raise HTTPException(
+                    409,
+                    "Current billing cycle has invalid dates"
+                )
+
+            old_price = Decimal(str(old_plan.price))
+            new_price = Decimal(str(new_plan.price))
+
+            credit = (
+                old_price * Decimal(remaining_days) /
+                Decimal(total_days)
+            ).quantize(Decimal("0.01"))
+
+            charge = (
+                new_price * Decimal(remaining_days) /
+                Decimal(total_days)
+            ).quantize(Decimal("0.01"))
+
+            amount_due = charge - credit
+
+            customer = db.query(models.Customer).filter(
+                models.Customer.id == subscription.customer_id
+            ).first()
+
+            if not customer:
+                raise HTTPException(404, "Customer not found")
+
+            now = utc_now()
+            invoice_number = None
+
+            credit_earned = max(
+    credit - charge,
+    Decimal("0.00")
+)
+            if credit_earned > Decimal("0.00"):
+                credit_entry = models.CustomerCredit(
+        customer_id=customer.id,
+        subscription_id=subscription.id,
+        original_amount=credit_earned,
+        remaining_amount=credit_earned,
+        source="immediate_plan_downgrade"
+)
+                db.add(credit_entry)
+                db.flush()
+                add_audit_log(
+        db,
+        "subscription",
+        subscription.id,
+        "subscription_credit_earned",
+        new_value={
+            "customer_credit_id": credit_entry.id,
+            "customer_id": customer.id,
+            "amount": str(credit_earned),
+            "remaining_amount": str(credit_earned),
+            "source": "immediate_plan_downgrade"
+        }
+    )
+
+            if amount_due > Decimal("0.00"):
+                invoice = models.Invoice(
+                    subscription_id=subscription.id,
+                    customer_id=customer.id,
+                    customer_name=customer.name,
+                    customer_email=customer.email,
+                    customer_phone=customer.phone,
+                    plan_name=new_plan.name,
+                    plan_billing_interval=new_plan.billing_interval,
+                    invoice_date=now,
+                    due_date=now + timedelta(days=7),
+                    subtotal=amount_due,
+                    tax_amount=Decimal("0.00"),
+                    total_amount=amount_due,
+                    status="unpaid"
+                )
+
+                db.add(invoice)
+                db.flush()
+                invoice_number = invoice.invoice_number
+
+            old_plan_id = subscription.plan_id
+            subscription.plan_id = new_plan.id
+            subscription.scheduled_plan_id = None
+
+            add_audit_log(
+                db,
+                "subscription",
+                subscription.id,
+                "subscription_plan_changed_prorated",
+                old_value={
+                    "plan_id": old_plan_id,
+                    "plan_name": old_plan.name
+                },
+                new_value={
+                    "plan_id": new_plan.id,
+                    "plan_name": new_plan.name,
+                    "total_cycle_days": total_days,
+                    "remaining_days": remaining_days,
+                    "credit": str(credit),
+                    "charge": str(charge),
+                    "amount_due": str(amount_due),
+                    "invoice_number": invoice_number
+                }
+            )
+
+        subscription.updated_at = utc_now()
+
         db.commit()
         db.refresh(subscription)
         return subscription
-    except Exception:
+
+    except HTTPException:
         db.rollback()
         raise
 
+    except Exception:
+        db.rollback()
+        raise
 
 
 
@@ -1378,126 +1543,240 @@ def update_billing_cycle_status(
         db.rollback()
         raise
 
+# =====================================================
+# JWT AUTHENTICATION
+# =====================================================
+
+bearer_scheme = HTTPBearer()
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db)
+):
+    token = credentials.credentials
+
+    try:
+        payload = decode_access_token(token)
+        user_id = payload.get("sub")
+
+        if user_id is None:
+            raise HTTPException(
+                401,
+                "Invalid authentication token",
+                headers={"WWW-Authenticate": "Bearer"}
+            )
+
+        user_id = int(user_id)
+
+    except HTTPException:
+        raise
+
+    except (InvalidTokenError, TypeError, ValueError):
+        raise HTTPException(
+            401,
+            "Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    current_user = db.query(models.User).filter(
+        models.User.id == user_id
+    ).first()
+
+    if current_user is None:
+        raise HTTPException(
+            401,
+            "User not found",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    return current_user
+
+# GET LOGGED-IN USER
+@app.get(
+    "/auth/me",
+    response_model=UserResponse
+)
+def read_current_user(
+    current_user: models.User = Depends(get_current_user)
+):
+    return current_user
+
+def get_current_customer(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    customer = db.query(models.Customer).filter(
+        models.Customer.user_id == current_user.id
+    ).first()
+
+    if customer is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Customer profile not found"
+        )
+
+    return customer
 
 # =====================================================
 # INVOICE APIs
 # =====================================================
 
-# CREATE INVOICE
+
+# CREATE / GENERATE INVOICE
 @app.post(
     "/invoices",
     response_model=InvoiceResponse,
     status_code=201
 )
+@app.post(
+    "/invoices/generate",
+    response_model=InvoiceResponse,
+    status_code=201
+)
 def create_invoice(
     invoice_data: InvoiceCreate,
+    current_customer: models.Customer = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
-    subscription = db.query(models.Subscription).filter(
-        models.Subscription.id == invoice_data.subscription_id
-    ).first()
-
-    if not subscription:
-        raise HTTPException(404, "Subscription not found")
-
-    if subscription.status != "active":
-        raise HTTPException(
-            400,
-            "Invoice can only be created for active subscriptions"
-        )
-
-    if subscription.is_paused:
-        raise HTTPException(
-            400,
-            "Cannot create an invoice for a paused subscription"
-        )
-
-    customer = db.query(models.Customer).filter(
-        models.Customer.id == subscription.customer_id
-    ).first()
-
-    if not customer:
-        raise HTTPException(404, "Customer not found")
-
-    plan = db.query(models.Plan).filter(
-        models.Plan.id == subscription.plan_id
-    ).first()
-
-    if not plan:
-        raise HTTPException(404, "Plan not found")
-
-    subtotal = Decimal(str(plan.price))
-    tax_rate = Decimal(str(invoice_data.tax_rate_percent))
-
-    tax_amount = (
-        subtotal * tax_rate / Decimal("100")
-    ).quantize(Decimal("0.01"))
-
-    total_amount = subtotal + tax_amount
-
-    now = utc_now()
-
-    invoice = models.Invoice(
-        subscription_id=subscription.id,
-        customer_id=customer.id,
-        invoice_date=now,
-        due_date=now + timedelta(days=7),
-        subtotal=subtotal,
-        tax_amount=tax_amount,
-        total_amount=total_amount,
-        status="unpaid"
-    )
-
     try:
-        db.add(invoice)
-        db.flush()
+        # Verify that the subscription belongs to the logged-in customer.
+        subscription = db.query(models.Subscription).filter(
+            models.Subscription.id == invoice_data.subscription_id,
+            models.Subscription.customer_id == current_customer.id
+        ).first()
 
-        add_audit_log(
+        if not subscription:
+            raise HTTPException(404, "Subscription not found")
+
+        if subscription.status != "active":
+            raise HTTPException(
+                400,
+                "Invoice can only be generated for active subscriptions"
+            )
+
+        if subscription.is_paused:
+            raise HTTPException(
+                400,
+                "Cannot generate an invoice for a paused subscription"
+            )
+
+        # Find the next eligible pending billing cycle.
+        now = utc_now()
+
+        cycle = (
+            db.query(models.BillingCycle)
+            .filter(
+                models.BillingCycle.subscription_id == subscription.id,
+                models.BillingCycle.customer_id == current_customer.id,
+                models.BillingCycle.status == "pending",
+                models.BillingCycle.invoice_number.is_(None),
+                models.BillingCycle.cycle_start_date <= now.date()
+            )
+            .order_by(models.BillingCycle.cycle_start_date.asc())
+            .with_for_update()
+            .first()
+        )
+
+        if not cycle:
+            raise HTTPException(
+                409,
+                "No eligible billing cycle found for invoice generation"
+            )
+
+        # Reuse the shared invoice-generation logic.
+        invoice = invoice_generation_hook(
             db,
-            "invoice",
-            invoice.id,
-            "invoice_created",
-            new_value={
-                "invoice_number": invoice.invoice_number,
-                "subscription_id": subscription.id,
-                "subtotal": str(subtotal),
-                "tax_amount": str(tax_amount),
-                "total_amount": str(total_amount),
-                "status": "unpaid"
-            }
+            cycle,
+            subscription,
+            now,
+            tax_rate_percent=invoice_data.tax_rate_percent
         )
 
         db.commit()
         db.refresh(invoice)
+
         return invoice
+
+    except HTTPException:
+        db.rollback()
+        raise
 
     except Exception:
         db.rollback()
         raise
 
 
-# GET ALL INVOICES
+
+# GET LOGGED-IN CUSTOMER INVOICES WITH SEARCH AND FILTERS
 @app.get(
     "/invoices",
     response_model=list[InvoiceResponse]
 )
-def get_invoices(db: Session = Depends(get_db)):
-    return db.query(models.Invoice).order_by(
-        models.Invoice.id
+def get_invoices(
+    invoice_number: str = None,
+    invoice_date: date = None,
+    status: str = None,
+    current_customer: models.Customer = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    query = db.query(models.Invoice).filter(
+        models.Invoice.customer_id == current_customer.id
+    )
+
+    # Search by invoice number
+    if invoice_number:
+        query = query.filter(
+            models.Invoice.invoice_number.ilike(
+                f"%{invoice_number.strip()}%"
+            )
+        )
+
+    # Filter by invoice date
+    if invoice_date:
+        start_datetime = datetime.combine(
+            invoice_date,
+            datetime.min.time()
+        )
+        end_datetime = start_datetime + timedelta(days=1)
+
+        query = query.filter(
+            models.Invoice.invoice_date >= start_datetime,
+            models.Invoice.invoice_date < end_datetime
+        )
+
+    # Filter by payment status
+    if status:
+        status = status.lower().strip()
+
+        if status not in ["paid", "unpaid", "draft", "void"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid invoice status"
+            )
+
+        query = query.filter(
+            models.Invoice.status == status
+        )
+
+    return query.order_by(
+        models.Invoice.id.desc()
     ).all()
 
 
-# GET INVOICE
+# GET CUSTOMER INVOICE BY ID
 @app.get(
     "/invoices/{invoice_id}",
     response_model=InvoiceResponse
 )
 def get_invoice(
     invoice_id: int,
+    current_customer: models.Customer = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
     invoice = db.query(models.Invoice).filter(
-        models.Invoice.id == invoice_id
+        models.Invoice.id == invoice_id,
+        models.Invoice.customer_id == current_customer.id
     ).first()
 
     if not invoice:
@@ -1506,7 +1785,7 @@ def get_invoice(
     return invoice
 
 
-# UPDATE INVOICE STATUS
+# UPDATE CUSTOMER INVOICE STATUS
 @app.patch(
     "/invoices/{invoice_id}/status",
     response_model=InvoiceResponse
@@ -1514,10 +1793,12 @@ def get_invoice(
 def update_invoice_status(
     invoice_id: int,
     status_data: InvoiceStatusUpdate,
+    current_customer: models.Customer = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
     invoice = db.query(models.Invoice).filter(
-        models.Invoice.id == invoice_id
+        models.Invoice.id == invoice_id,
+        models.Invoice.customer_id == current_customer.id
     ).first()
 
     if not invoice:
@@ -1559,7 +1840,6 @@ def update_invoice_status(
     except Exception:
         db.rollback()
         raise
-
 
 # =====================================================
 # PAYMENT APIs
@@ -1796,6 +2076,7 @@ def run_billing_scan(as_of: date | None = None):
             detail=f"Billing scan failed: {str(e)}"
         )
 
+
 # =====================================================
 # AUDIT LOG APIs
 # =====================================================
@@ -1808,10 +2089,16 @@ def run_billing_scan(as_of: date | None = None):
 )
 def create_audit_log(
     log_data: AuditLogCreate,
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     new_log = models.AuditLog(
-        **log_data.model_dump()
+        entity_type=log_data.entity_type,
+        entity_id=log_data.entity_id,
+        action=log_data.action,
+        old_value=log_data.old_value,
+        new_value=log_data.new_value,
+        performed_by=current_user.id
     )
 
     try:
@@ -1824,7 +2111,7 @@ def create_audit_log(
         db.rollback()
         raise HTTPException(
             400,
-            "Invalid audit log data. Check the entity type and performed_by user ID."
+            "Invalid audit log data. Check the entity type and entity ID."
         )
 
     except Exception:
@@ -1840,6 +2127,7 @@ def create_audit_log(
 def get_audit_logs(
     subscription_id: int = None,
     entity_type: str = None,
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(models.AuditLog)
@@ -1867,6 +2155,7 @@ def get_audit_logs(
 )
 def get_audit_log(
     log_id: int,
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     log = db.query(models.AuditLog).filter(
@@ -1879,9 +2168,18 @@ def get_audit_log(
     return log
 
 
+
 # =====================================================
 # USER AUTHENTICATION APIs
 # =====================================================
+
+
+# SIGNUP
+@app.post(
+    "/auth/signup",
+    response_model=UserResponse,
+    status_code=201
+)
 
 # SIGNUP
 @app.post(
@@ -1893,38 +2191,75 @@ def signup(
     user_data: UserSignup,
     db: Session = Depends(get_db)
 ):
+    email = str(user_data.email).lower()
+
     existing = db.query(models.User).filter(
-        models.User.email == str(user_data.email)
+        models.User.email == email
     ).first()
 
     if existing:
         raise HTTPException(
-            409,
-            "Email is already registered"
+            status_code=409,
+            detail="Email is already registered"
         )
 
     new_user = models.User(
         name=user_data.name,
-        email=str(user_data.email),
+        email=email,
         password_hash=hash_password(user_data.password)
     )
 
     try:
         db.add(new_user)
+        db.flush()
+
+        # Find an existing customer with the same email.
+        customer = db.query(models.Customer).filter(
+            models.Customer.email == email
+        ).first()
+
+        if customer:
+            if customer.user_id is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Customer email is already linked to another account"
+                )
+
+            customer.user_id = new_user.id
+
+            if user_data.phone is not None:
+                customer.phone = user_data.phone
+
+        else:
+            customer = models.Customer(
+                user_id=new_user.id,
+                name=user_data.name,
+                email=email,
+                phone=user_data.phone
+            )
+            db.add(customer)
+
         db.commit()
         db.refresh(new_user)
+
         return new_user
+
+    except HTTPException:
+        db.rollback()
+        raise
 
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            409,
-            "Email is already registered"
+            status_code=409,
+            detail="Email is already registered or linked to another account"
         )
 
     except Exception:
         db.rollback()
         raise
+
+
 
 
 # SIGNIN
@@ -1962,62 +2297,8 @@ def signin(
     }
 
 
-# =====================================================
-# JWT AUTHENTICATION
-# =====================================================
-
-bearer_scheme = HTTPBearer()
 
 
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-    db: Session = Depends(get_db)
-):
-    token = credentials.credentials
-
-    try:
-        payload = decode_access_token(token)
-
-        user_id = payload.get("sub")
-
-        if user_id is None:
-            raise HTTPException(
-                401,
-                "Invalid authentication token",
-                headers={"WWW-Authenticate": "Bearer"}
-            )
-
-        user_id = int(user_id)
-
-    except HTTPException:
-        raise
-
-    except (InvalidTokenError, TypeError, ValueError):
-        raise HTTPException(
-            401,
-            "Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"}
-        )
-
-    current_user = db.query(models.User).filter(
-        models.User.id == user_id
-    ).first()
-
-    if current_user is None:
-        raise HTTPException(
-            401,
-            "User not found",
-            headers={"WWW-Authenticate": "Bearer"}
-        )
-
-    return current_user
-
-
-# GET LOGGED-IN USER
-@app.get(
-    "/auth/me",
-    response_model=UserResponse
-)
 def get_my_profile(
     current_user: models.User = Depends(get_current_user)
 ):

@@ -6,7 +6,7 @@ A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery
 
 **Project:** Creation of Subscription Billing Automation System Using Recurring Revenue Model
 
-**Current Milestone:** Milestone 1 – Backend Architecture and Basic Frontend
+**Current Milestone:** Milestone 1 â€“ Backend Architecture and Basic Frontend
 
 ## Technology Stack
 
@@ -14,6 +14,7 @@ A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery
 - **Database:** PostgreSQL
 - **ORM:** SQLAlchemy
 - **Frontend:** React, Vite
+- **PDF Generation:** jsPDF
 - **Task Queue:** Celery
 - **Message Broker:** Upstash Redis
 - **Testing:** Pytest
@@ -89,27 +90,27 @@ A subscription billing backend built using **Python, FastAPI, PostgreSQL, Celery
 
 ```text
 subscription-billing-system/
-│
-├── app/
-│   ├── __init__.py
-│   ├── main.py
-│   ├── models.py
-│   ├── schemas.py
-│   ├── database.py
-│   ├── security.py
-│   ├── celery_app.py
-│   ├── tasks.py
-│   ├── create_tables.py
-│   └── check_db.py
-│
-├── frontend/
-│
-├── tests/
-│   └── test_tasks.py
-│
-├── .env
-├── .gitignore
-└── README.md
+â”‚
+â”œâ”€â”€ app/
+â”‚   â”œâ”€â”€ __init__.py
+â”‚   â”œâ”€â”€ main.py
+â”‚   â”œâ”€â”€ models.py
+â”‚   â”œâ”€â”€ schemas.py
+â”‚   â”œâ”€â”€ database.py
+â”‚   â”œâ”€â”€ security.py
+â”‚   â”œâ”€â”€ celery_app.py
+â”‚   â”œâ”€â”€ tasks.py
+â”‚   â”œâ”€â”€ create_tables.py
+â”‚   â””â”€â”€ check_db.py
+â”‚
+â”œâ”€â”€ frontend/
+â”‚
+â”œâ”€â”€ tests/
+â”‚   â””â”€â”€ test_tasks.py
+â”‚
+â”œâ”€â”€ .env
+â”œâ”€â”€ .gitignore
+â””â”€â”€ README.md
 ```
 
 ## Setup and Installation
@@ -136,7 +137,7 @@ Windows PowerShell:
 ### 3. Install Dependencies
 
 ```bash
-pip install fastapi uvicorn sqlalchemy psycopg2-binary python-dotenv python-jose[cryptography] passlib[bcrypt] python-multipart celery redis pytest
+python -m pip install -r requirements.txt
 ```
 
 ### 4. Configure Environment Variables
@@ -233,8 +234,7 @@ The scheduled invoice-generation workflow has been implemented and verified usin
 
 The following features are planned for future development:
 
-- Invoice PDF export.
-- Proration calculations.
+
 - Payment gateway integration and webhooks.
 - Payment retry schedules.
 - Refund processing.

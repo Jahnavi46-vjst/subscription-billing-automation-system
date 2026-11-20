@@ -37,9 +37,10 @@ class Customer(Base):
     __tablename__ = "customers"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, unique=True)
     name = Column(String(150), nullable=False)
     email = Column(String(255), nullable=False, unique=True, index=True)
-    company_name = Column(String(150), nullable=True)
+    phone = Column(String(20), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
@@ -183,12 +184,23 @@ class Invoice(Base):
         Integer, ForeignKey("subscriptions.id"), nullable=False
     )
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    customer_name = Column(String(150), nullable=True)
+    customer_email = Column(String(255), nullable=True)
+    customer_phone = Column(String(20), nullable=True)
+    plan_name = Column(String(100), nullable=True)
+    plan_billing_interval = Column(String(20), nullable=True)
 
     invoice_date = Column(DateTime(timezone=True), nullable=False)
     due_date = Column(DateTime(timezone=True), nullable=False)
 
     subtotal = Column(Numeric(10, 2), nullable=False)
     tax_amount = Column(Numeric(10, 2), nullable=False, default=0)
+    credit_applied = Column(
+    Numeric(10, 2),
+    nullable=False,
+    default=0,
+    server_default="0"
+)
     total_amount = Column(Numeric(10, 2), nullable=False)
 
     status = Column(
@@ -209,6 +221,82 @@ class Invoice(Base):
         CheckConstraint(
             "status IN ('draft', 'paid', 'unpaid', 'void')",
             name="check_invoice_status"
+        ),
+    )
+
+# -------------------------------
+# CUSTOMER CREDIT LEDGER
+# -------------------------------
+class CustomerCredit(Base):
+    __tablename__ = "customer_credits"
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(
+        Integer,
+        ForeignKey("customers.id"),
+        nullable=False
+    )
+    subscription_id = Column(
+        Integer,
+        ForeignKey("subscriptions.id"),
+        nullable=False
+    )
+
+    original_amount = Column(Numeric(10, 2), nullable=False)
+    remaining_amount = Column(
+        Numeric(10, 2),
+        nullable=False
+    )
+
+    source = Column(String(100), nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "original_amount > 0 AND remaining_amount >= 0 "
+            "AND remaining_amount <= original_amount",
+            name="check_customer_credit_amounts"
+        ),
+    )
+
+# -------------------------------
+# CREDIT APPLICATION HISTORY
+# -------------------------------
+class CreditApplication(Base):
+    __tablename__ = "credit_applications"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    customer_credit_id = Column(
+        Integer,
+        ForeignKey("customer_credits.id"),
+        nullable=False
+    )
+    invoice_id = Column(
+        Integer,
+        ForeignKey("invoices.id"),
+        nullable=False
+    )
+
+    applied_amount = Column(Numeric(10, 2), nullable=False)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "applied_amount > 0",
+            name="check_credit_application_amount"
         ),
     )
 

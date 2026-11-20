@@ -8,13 +8,20 @@ from app.celery_app import celery_app
 from app.database import SessionLocal
 from app import models
 
+
 logger = logging.getLogger(__name__)
 
 
-def invoice_generation_hook(db, cycle, subscription, now):
+def invoice_generation_hook(
+    db,
+    cycle,
+    subscription,
+    now,
+    tax_rate_percent=0
+):
     """
     Generate an invoice for a due billing cycle.
-    Prevent duplicate invoices for the same billing cycle.
+    Prevent duplicate invoices and apply available customer credits.
     """
 
     # Check whether this cycle already has an invoice.
@@ -34,6 +41,7 @@ def invoice_generation_hook(db, cycle, subscription, now):
             )
             return existing_invoice
 
+    # Retrieve customer.
     customer = (
         db.query(models.Customer)
         .filter(
@@ -42,6 +50,7 @@ def invoice_generation_hook(db, cycle, subscription, now):
         .first()
     )
 
+    # Retrieve subscription plan.
     plan = (
         db.query(models.Plan)
         .filter(
@@ -53,25 +62,109 @@ def invoice_generation_hook(db, cycle, subscription, now):
     if not customer or not plan:
         raise ValueError("Customer or Plan not found")
 
+    # Calculate invoice subtotal and tax.
     subtotal = Decimal(str(plan.price))
-    tax_amount = Decimal("0.00")
-    total_amount = subtotal + tax_amount
+    tax_rate = Decimal(str(tax_rate_percent))
 
+    tax_amount = (
+        subtotal * tax_rate / Decimal("100")
+    ).quantize(Decimal("0.01"))
+
+    gross_total = subtotal + tax_amount
+
+    # Apply available customer credits.
+    remaining_due = gross_total
+    credit_allocations = []
+    credit_applied = Decimal("0.00")
+
+    available_credits = (
+        db.query(models.CustomerCredit)
+        .filter(
+            models.CustomerCredit.customer_id == customer.id,
+            models.CustomerCredit.remaining_amount > 0
+        )
+        .order_by(models.CustomerCredit.id.asc())
+        .with_for_update()
+        .all()
+    )
+
+    for credit_entry in available_credits:
+        if remaining_due <= Decimal("0.00"):
+            break
+
+        available_amount = Decimal(
+            str(credit_entry.remaining_amount)
+        )
+
+        applied_amount = min(
+            available_amount,
+            remaining_due
+        ).quantize(Decimal("0.01"))
+
+        if applied_amount <= Decimal("0.00"):
+            continue
+
+        credit_allocations.append(
+            (credit_entry, applied_amount)
+        )
+
+        credit_applied += applied_amount
+        remaining_due -= applied_amount
+
+    total_amount = remaining_due.quantize(Decimal("0.01"))
+
+    invoice_status = (
+        "paid"
+        if total_amount == Decimal("0.00")
+        else "unpaid"
+    )
+
+    # Create invoice.
     invoice = models.Invoice(
         subscription_id=subscription.id,
         customer_id=customer.id,
+
+        customer_name=customer.name,
+        customer_email=customer.email,
+        customer_phone=customer.phone,
+
+        plan_name=plan.name,
+        plan_billing_interval=plan.billing_interval,
+
         invoice_date=now,
         due_date=now + timedelta(days=7),
+
         subtotal=subtotal,
         tax_amount=tax_amount,
+        credit_applied=credit_applied,
         total_amount=total_amount,
-        status="unpaid"
+        status=invoice_status
     )
 
     db.add(invoice)
     db.flush()
 
-    # Record invoice creation in the audit log.
+    # Deduct applied credits and record credit applications.
+    for credit_entry, applied_amount in credit_allocations:
+
+        credit_entry.remaining_amount = (
+            Decimal(str(credit_entry.remaining_amount))
+            - applied_amount
+        ).quantize(Decimal("0.01"))
+
+        db.add(
+            models.CreditApplication(
+                customer_credit_id=credit_entry.id,
+                invoice_id=invoice.id,
+                applied_amount=applied_amount
+            )
+        )
+
+    # Fully credit-covered invoices are already settled.
+    if total_amount == Decimal("0.00"):
+        cycle.status = "completed"
+
+    # Record invoice creation in audit log.
     db.add(
         models.AuditLog(
             entity_type="invoice",
@@ -83,29 +176,55 @@ def invoice_generation_hook(db, cycle, subscription, now):
                 "customer_id": customer.id,
                 "subtotal": str(subtotal),
                 "tax_amount": str(tax_amount),
+                "gross_total": str(gross_total),
+                "credit_applied": str(credit_applied),
                 "total_amount": str(total_amount),
                 "status": invoice.status
             }
         )
     )
 
+    # Record credit application in audit log.
+    if credit_applied > Decimal("0.00"):
+        db.add(
+            models.AuditLog(
+                entity_type="invoice",
+                entity_id=invoice.id,
+                action="invoice_credit_applied",
+                new_value={
+                    "invoice_number": invoice.invoice_number,
+                    "credit_applied": str(credit_applied),
+                    "remaining_due": str(total_amount),
+                    "fully_settled": (
+                        total_amount == Decimal("0.00")
+                    )
+                }
+            )
+        )
 
-    # Store the generated invoice number in the billing cycle.
+    # Store invoice number in billing cycle.
     cycle.invoice_number = invoice.invoice_number
 
     logger.info(
-        "Invoice %s generated for billing cycle %s",
+        "Invoice %s generated for billing cycle %s. "
+        "Credit applied: %s, amount due: %s",
         invoice.invoice_number,
-        cycle.id
+        cycle.id,
+        credit_applied,
+        total_amount
     )
 
     return invoice
 
 
-def calculate_next_cycle_date(start_date: date, billing_interval: str) -> date:
+def calculate_next_cycle_date(
+    start_date: date,
+    billing_interval: str
+) -> date:
     """
     Calculate the next billing date while preserving the day of the month.
     """
+
     interval = billing_interval.lower()
 
     if interval == "monthly":
@@ -120,14 +239,17 @@ def calculate_next_cycle_date(start_date: date, billing_interval: str) -> date:
             start_date.day,
             calendar.monthrange(year, month)[1]
         )
+
         return date(year, month, day)
 
     if interval in ("yearly", "annual", "annually"):
         year = start_date.year + 1
+
         day = min(
             start_date.day,
             calendar.monthrange(year, start_date.month)[1]
         )
+
         return date(year, start_date.month, day)
 
     raise ValueError(
@@ -135,11 +257,17 @@ def calculate_next_cycle_date(start_date: date, billing_interval: str) -> date:
     )
 
 
-def create_next_billing_cycle(db, subscription, current_cycle, now):
+def create_next_billing_cycle(
+    db,
+    subscription,
+    current_cycle,
+    now
+):
     """
     Create the next cycle after a completed cycle.
     Prevent duplicate cycles for the same subscription and start date.
     """
+
     next_start = current_cycle.renewal_date
 
     existing_cycle = (
@@ -156,11 +284,14 @@ def create_next_billing_cycle(db, subscription, current_cycle, now):
             "Next billing cycle already exists for subscription %s",
             subscription.id
         )
+
         return existing_cycle
 
     plan = (
         db.query(models.Plan)
-        .filter(models.Plan.id == subscription.plan_id)
+        .filter(
+            models.Plan.id == subscription.plan_id
+        )
         .first()
     )
 
@@ -197,13 +328,20 @@ def create_next_billing_cycle(db, subscription, current_cycle, now):
 
 @celery_app.task(name="app.tasks.scan_due_billing_cycles")
 def scan_due_billing_cycles(as_of=None):
+    """
+    Scan due billing cycles and generate invoices.
+    Handle subscription renewals, cancellations and scheduled plan changes.
+    """
+
     db = SessionLocal()
 
     try:
         if isinstance(as_of, str):
             scan_date = date.fromisoformat(as_of)
+
         elif isinstance(as_of, date):
             scan_date = as_of
+
         else:
             scan_date = date.today()
 
@@ -216,20 +354,26 @@ def scan_due_billing_cycles(as_of=None):
             )
             .filter(
                 models.BillingCycle.renewal_date <= scan_date,
-                models.BillingCycle.status.in_(["pending", "completed"]),
+                models.BillingCycle.status.in_(
+                    ["pending", "completed"]
+                ),
                 models.Subscription.status == "active",
                 models.Subscription.is_paused.is_(False)
             )
-            .order_by(models.BillingCycle.renewal_date)
+            .order_by(
+                models.BillingCycle.renewal_date
+            )
             .all()
         )
 
         processed_cycle_ids = []
         created_cycle_ids = []
         cancelled_subscription_ids = []
+
         now = datetime.now(timezone.utc)
 
         for cycle in due_cycles:
+
             subscription = (
                 db.query(models.Subscription)
                 .filter(
@@ -250,6 +394,7 @@ def scan_due_billing_cycles(as_of=None):
 
             # Generate an invoice for pending cycles only once.
             if cycle.status == "pending":
+
                 if cycle.invoice_job_triggered_at is not None:
                     continue
 
@@ -261,14 +406,17 @@ def scan_due_billing_cycles(as_of=None):
                 )
 
                 cycle.invoice_job_triggered_at = now
+
                 processed_cycle_ids.append(cycle.id)
+
                 continue
 
-            # A completed cycle is already paid.
+            # A completed cycle is already paid or settled.
             processed_cycle_ids.append(cycle.id)
 
             # Process end-of-cycle cancellation.
             if subscription.cancel_at_period_end:
+
                 old_status = subscription.status
 
                 subscription.status = "cancelled"
@@ -284,12 +432,18 @@ def scan_due_billing_cycles(as_of=None):
                         entity_type="subscription",
                         entity_id=subscription.id,
                         action="subscription_cancelled_at_period_end",
-                        old_value={"status": old_status},
-                        new_value={"status": "cancelled"}
+                        old_value={
+                            "status": old_status
+                        },
+                        new_value={
+                            "status": "cancelled"
+                        }
                     )
                 )
 
-                cancelled_subscription_ids.append(subscription.id)
+                cancelled_subscription_ids.append(
+                    subscription.id
+                )
 
                 logger.info(
                     "Subscription %s cancelled at period end",
@@ -298,8 +452,9 @@ def scan_due_billing_cycles(as_of=None):
 
                 continue
 
-            # Apply a scheduled plan change before creating the next cycle.
+            # Apply scheduled plan change before creating next cycle.
             if subscription.scheduled_plan_id is not None:
+
                 old_plan_id = subscription.plan_id
                 new_plan_id = subscription.scheduled_plan_id
 
@@ -326,8 +481,12 @@ def scan_due_billing_cycles(as_of=None):
                         entity_type="subscription",
                         entity_id=subscription.id,
                         action="subscription_plan_changed_at_renewal",
-                        old_value={"plan_id": old_plan_id},
-                        new_value={"plan_id": new_plan_id}
+                        old_value={
+                            "plan_id": old_plan_id
+                        },
+                        new_value={
+                            "plan_id": new_plan_id
+                        }
                     )
                 )
 
@@ -352,7 +511,8 @@ def scan_due_billing_cycles(as_of=None):
         db.commit()
 
         logger.info(
-            "Billing scan completed. Processed: %s, next cycles created: %s",
+            "Billing scan completed. Processed: %s, "
+            "next cycles created: %s",
             len(processed_cycle_ids),
             len(created_cycle_ids)
         )
@@ -367,7 +527,11 @@ def scan_due_billing_cycles(as_of=None):
 
     except Exception:
         db.rollback()
-        logger.exception("Error during scheduled billing scan")
+
+        logger.exception(
+            "Error during scheduled billing scan"
+        )
+
         raise
 
     finally:
