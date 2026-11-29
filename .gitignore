@@ -20,3 +20,5 @@ celerybeat-schedule-wal
 # Frontend dependencies and build output
 frontend/node_modules/
 frontend/dist/
+
+reset_user_password.py
