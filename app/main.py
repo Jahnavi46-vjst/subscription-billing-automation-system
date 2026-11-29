@@ -66,10 +66,13 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5176",
-],
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:5176",
+        "http://localhost:5178",
+        "http://localhost:5179",
+        "http://localhost:5180",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -902,7 +905,7 @@ def create_subscription(
         cycle,
         subscription,
         now,
-        tax_rate_percent=0
+        tax_rate_percent=18
     )
             cycle.invoice_job_triggered_at = now
 
@@ -915,32 +918,69 @@ def create_subscription(
         raise
 
 
-# GET ALL SUBSCRIPTIONS
+# GET LOGGED-IN CUSTOMER SUBSCRIPTIONS
 @app.get(
     "/subscriptions",
     response_model=list[SubscriptionResponse]
 )
-def get_subscriptions(db: Session = Depends(get_db)):
-    return db.query(models.Subscription).order_by(
-        models.Subscription.id
-    ).all()
+def get_subscriptions(
+    current_customer: models.Customer = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    return (
+        db.query(models.Subscription)
+        .filter(
+            models.Subscription.customer_id == current_customer.id
+        )
+        .order_by(models.Subscription.id.desc())
+        .all()
+    )
 
-
-# GET SUBSCRIPTION
+# GET LOGGED-IN CUSTOMER SUBSCRIPTION
 @app.get(
     "/subscriptions/{subscription_id}",
     response_model=SubscriptionResponse
 )
 def get_subscription(
     subscription_id: int,
+    current_customer: models.Customer = Depends(get_current_customer),
     db: Session = Depends(get_db)
 ):
     subscription = db.query(models.Subscription).filter(
-        models.Subscription.id == subscription_id
+        models.Subscription.id == subscription_id,
+        models.Subscription.customer_id == current_customer.id
     ).first()
 
     if not subscription:
-        raise HTTPException(404, "Subscription not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Subscription not found"
+        )
+
+    return subscription
+
+
+
+# GET LOGGED-IN CUSTOMER SUBSCRIPTION
+@app.get(
+    "/subscriptions/{subscription_id}",
+    response_model=SubscriptionResponse
+)
+def get_subscription(
+    subscription_id: int,
+    current_customer: models.Customer = Depends(get_current_customer),
+    db: Session = Depends(get_db)
+):
+    subscription = db.query(models.Subscription).filter(
+        models.Subscription.id == subscription_id,
+        models.Subscription.customer_id == current_customer.id
+    ).first()
+
+    if not subscription:
+        raise HTTPException(
+            status_code=404,
+            detail="Subscription not found"
+        )
 
     return subscription
 
@@ -1161,34 +1201,50 @@ def change_subscription_plan(
             invoice_number = None
 
             credit_earned = max(
-    credit - charge,
-    Decimal("0.00")
-)
+                credit - charge,
+                Decimal("0.00")
+            )
+
             if credit_earned > Decimal("0.00"):
                 credit_entry = models.CustomerCredit(
-        customer_id=customer.id,
-        subscription_id=subscription.id,
-        original_amount=credit_earned,
-        remaining_amount=credit_earned,
-        source="immediate_plan_downgrade"
-)
+                    customer_id=customer.id,
+                    subscription_id=subscription.id,
+                    original_amount=credit_earned,
+                    remaining_amount=credit_earned,
+                    source="immediate_plan_downgrade"
+                )
+
                 db.add(credit_entry)
                 db.flush()
+
                 add_audit_log(
-        db,
-        "subscription",
-        subscription.id,
-        "subscription_credit_earned",
-        new_value={
-            "customer_credit_id": credit_entry.id,
-            "customer_id": customer.id,
-            "amount": str(credit_earned),
-            "remaining_amount": str(credit_earned),
-            "source": "immediate_plan_downgrade"
-        }
-    )
+                    db,
+                    "subscription",
+                    subscription.id,
+                    "subscription_credit_earned",
+                    new_value={
+                        "customer_credit_id": credit_entry.id,
+                        "customer_id": customer.id,
+                        "amount": str(credit_earned),
+                        "remaining_amount": str(credit_earned),
+                        "source": "immediate_plan_downgrade"
+                    }
+                )
 
             if amount_due > Decimal("0.00"):
+                gross_amount = Decimal(str(amount_due)).quantize(
+                    Decimal("0.01")
+                )
+
+                invoice_subtotal = (
+                    gross_amount * Decimal("100") /
+                    Decimal("118")
+                ).quantize(Decimal("0.01"))
+
+                invoice_tax = (
+                    gross_amount - invoice_subtotal
+                ).quantize(Decimal("0.01"))
+
                 invoice = models.Invoice(
                     subscription_id=subscription.id,
                     customer_id=customer.id,
@@ -1199,9 +1255,9 @@ def change_subscription_plan(
                     plan_billing_interval=new_plan.billing_interval,
                     invoice_date=now,
                     due_date=now + timedelta(days=7),
-                    subtotal=amount_due,
-                    tax_amount=Decimal("0.00"),
-                    total_amount=amount_due,
+                    subtotal=invoice_subtotal,
+                    tax_amount=invoice_tax,
+                    total_amount=gross_amount,
                     status="unpaid"
                 )
 

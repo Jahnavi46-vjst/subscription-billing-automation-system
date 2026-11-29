@@ -17,6 +17,9 @@ function Dashboard() {
   const [invoices, setInvoices] = useState([]);
   const [payments, setPayments] = useState([]);
   const [refunds, setRefunds] = useState([]);
+  const [subscriptions, setSubscriptions] = useState([]);
+const [subscriptionsLoading, setSubscriptionsLoading] = useState(false);
+const [subscriptionsError, setSubscriptionsError] = useState("");
 
   const [loading, setLoading] = useState(false);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
@@ -125,6 +128,32 @@ function Dashboard() {
     }
   }, []);
 
+    // =========================
+  // FETCH CUSTOMER SUBSCRIPTIONS
+  // =========================
+
+  const fetchSubscriptions = useCallback(async () => {
+    setSubscriptionsLoading(true);
+    setSubscriptionsError("");
+
+    try {
+      const response = await API.get("/subscriptions", {
+        headers: getAuthHeaders(),
+      });
+
+      setSubscriptions(
+        Array.isArray(response.data) ? response.data : []
+      );
+    } catch (err) {
+      setSubscriptionsError(
+        err.response?.data?.detail ||
+        "Unable to load subscriptions."
+      );
+    } finally {
+      setSubscriptionsLoading(false);
+    }
+  }, []);
+
   
   // =========================
   // DASHBOARD INITIALIZATION
@@ -169,15 +198,17 @@ function Dashboard() {
         fetchInvoices(),
         fetchPayments(),
         fetchRefunds(),
+        fetchSubscriptions(),
       ]);
     };
 
     fetchDashboard();
-  }, [
+    }, [
     navigate,
     fetchInvoices,
     fetchPayments,
     fetchRefunds,
+    fetchSubscriptions,
   ]);
 
 
@@ -272,8 +303,46 @@ function Dashboard() {
       );
     }
   };
-
   // =========================
+  // GENERATE GST INVOICE
+  // =========================
+
+  const generateInvoice = async (subscriptionId) => {
+    try {
+      const response = await API.post(
+        "/invoices/generate",
+        {
+          subscription_id: subscriptionId,
+          tax_rate_percent: 18,
+        },
+        {
+          headers: getAuthHeaders(),
+        }
+      );
+
+      const invoice = response.data;
+
+      alert(
+        `Invoice generated successfully!\n\n` +
+        `Invoice: ${invoice.invoice_number}\n` +
+        `Base Price: Rs. ${Number(invoice.subtotal).toFixed(2)}\n` +
+        `GST (18%): Rs. ${Number(invoice.tax_amount).toFixed(2)}\n` +
+        `Total: Rs. ${(
+          Number(invoice.subtotal) +
+          Number(invoice.tax_amount)
+        ).toFixed(2)}`
+      );
+
+      await fetchInvoices();
+    } catch (err) {
+      alert(
+        err.response?.data?.detail ||
+        "Unable to generate invoice."
+      );
+    }
+  };
+
+// =========================
 // PROCESS / RETRY PAYMENT
 // =========================
 
@@ -327,7 +396,7 @@ const processRefund = async (invoiceId) => {
       { headers: getAuthHeaders() }
     );
 
-    const amount = calculation.data.calculated_refund;
+    const amount = calculation.data.refundable_amount;
 
     if (Number(amount) <= 0) {
       alert("No refundable amount is available.");
@@ -407,10 +476,11 @@ const processRefund = async (invoiceId) => {
       `Plan: ${invoice.plan_name || "N/A"}`,
       `Billing Interval: ${invoice.plan_billing_interval || "N/A"}`,
       "",
-      `Subtotal: Rs. ${Number(invoice.subtotal || 0).toFixed(2)}`,
-      `Tax: Rs. ${Number(invoice.tax_amount || 0).toFixed(2)}`,
+      `Base Price: Rs. ${Number(invoice.subtotal || 0).toFixed(2)}`,
+      `GST (18%): Rs. ${Number(invoice.tax_amount || 0).toFixed(2)}`,
+      `Total Before Credits: Rs. ${(Number(invoice.subtotal || 0) + Number(invoice.tax_amount || 0)).toFixed(2)}`,
       `Credit Applied: Rs. ${Number(invoice.credit_applied || 0).toFixed(2)}`,
-      `Amount Due: Rs. ${Number(invoice.total_amount || 0).toFixed(2)}`,
+      `Final Amount Due: Rs. ${Number(invoice.total_amount || 0).toFixed(2)}`,
       "",
       "Thank you for your business!",
     ];
@@ -517,11 +587,12 @@ const processRefund = async (invoiceId) => {
   // =========================
 
   const navItems = [
-    { id: "dashboard", icon: "⌂", label: "Dashboard" },
-    { id: "invoices", icon: "▤", label: "My Invoices" },
-    { id: "payments", icon: "₹", label: "My Payments" },
-    { id: "refunds", icon: "↩", label: "My Refunds" },
-  ];
+  { id: "dashboard", icon: "⌂", label: "Dashboard" },
+  { id: "subscriptions", icon: "↻", label: "My Subscriptions" },
+  { id: "invoices", icon: "▤", label: "My Invoices" },
+  { id: "payments", icon: "₹", label: "My Payments" },
+  { id: "refunds", icon: "↩", label: "My Refunds" },
+];
 
   // =========================
   // UI
@@ -703,6 +774,92 @@ const processRefund = async (invoiceId) => {
 
         </section>
 
+
+        {/* MY SUBSCRIPTIONS */}
+
+        <section className="invoice-section" id="subscriptions">
+
+          <div className="section-heading">
+            <div>
+              <span className="section-kicker">
+                SUBSCRIPTION MANAGEMENT
+              </span>
+
+              <h2>My Subscriptions</h2>
+
+              <p>
+                View your active subscriptions and generate eligible billing invoices.
+              </p>
+            </div>
+
+            <button
+              className="refresh-button"
+              onClick={fetchSubscriptions}
+              disabled={subscriptionsLoading}
+            >
+              ↻ {subscriptionsLoading ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
+
+          {subscriptionsLoading ? (
+            <p>Loading subscriptions...</p>
+          ) : subscriptionsError ? (
+            <p className="error-message">{subscriptionsError}</p>
+          ) : subscriptions.length === 0 ? (
+            <p>You have no subscriptions yet.</p>
+          ) : (
+            <div className="subscription-list">
+              {subscriptions.map((subscription) => (
+                <div
+                  className="subscription-card"
+                  key={subscription.id}
+                >
+                  <div>
+                    <h3>
+                      Subscription #{subscription.id}
+                    </h3>
+
+                    <p>
+                      Plan ID: {subscription.plan_id}
+                    </p>
+
+                    <p>
+                      Status: {subscription.status}
+                    </p>
+
+                    <p>
+                      Start Date:{" "}
+                      {subscription.start_date
+                        ? new Date(subscription.start_date).toLocaleDateString("en-IN")
+                        : "N/A"}
+                    </p>
+
+                    <p>
+                      End Date:{" "}
+                      {subscription.end_date
+                        ? new Date(subscription.end_date).toLocaleDateString("en-IN")
+                        : "Not scheduled"}
+                    </p>
+                  </div>
+
+                  <button
+                    className="refresh-button"
+                    onClick={() => generateInvoice(subscription.id)}
+                    disabled={
+                      subscription.status !== "active" ||
+                      subscription.is_paused
+                    }
+                  >
+                    Generate Invoice
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+        </section>
+
+
         {/* INVOICES */}
 
         <section className="invoice-section" id="invoices">
@@ -730,7 +887,6 @@ const processRefund = async (invoiceId) => {
             </button>
 
           </div>
-
           <div className="invoice-panel">
 
             <div className="filter-heading">
@@ -928,6 +1084,58 @@ const processRefund = async (invoiceId) => {
             </div>
 
           </div>
+
+          {/* FAILED PAYMENT QUEUE */}
+<div className="invoice-panel failed-payment-queue">
+  <div className="filter-heading">
+    <h3>Failed Payment Queue</h3>
+    <span>{failedPayments.length} pending attention</span>
+  </div>
+
+  {failedPayments.length === 0 ? (
+    <div className="empty-state">
+      <h3>No failed payments</h3>
+      <p>All recorded payments are successful or awaiting processing.</p>
+    </div>
+  ) : (
+    <div className="subscription-list">
+      {failedPayments.map((payment) => (
+        <div className="subscription-card" key={payment.id}>
+          <div>
+            <h3>Payment #{payment.id}</h3>
+            <p>Invoice ID: {payment.invoice_id}</p>
+            <p>Amount: {formatCurrency(payment.amount)}</p>
+            <p>Attempts: {payment.attempt_count ?? 0}</p>
+            <p>
+              Failure reason: {payment.last_failure_reason || "Not available"}
+            </p>
+            <p>
+              Next retry: {payment.next_retry_at
+                ? new Date(payment.next_retry_at).toLocaleString("en-IN")
+                : payment.retry_exhausted_at
+                  ? "Retries exhausted"
+                  : "Not scheduled"}
+            </p>
+            <p>
+              Queue status: {payment.retry_exhausted_at
+                ? "Retry limit reached"
+                : payment.next_retry_at
+                  ? "Retry scheduled"
+                  : "Awaiting retry schedule"}
+            </p>
+          </div>
+
+          <button
+            className="view-button"
+            onClick={() => viewPayment(payment.id)}
+          >
+            View Details
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+</div>
 
           <div className="invoice-panel">
 
@@ -1202,8 +1410,19 @@ const processRefund = async (invoiceId) => {
               ×
             </button>
 
-            <span className="section-kicker">BILLING DETAILS</span>
-            <h2>Invoice Details</h2>
+            <div className="invoice-modal-header">
+              <div>
+                <span className="section-kicker">BILLING DETAILS</span>
+                <h2>Invoice Details</h2>
+              </div>
+
+              <button
+                className="pdf-button modal-pdf"
+                onClick={() => downloadPDF(selectedInvoice)}
+              >
+                Download Invoice PDF
+              </button>
+            </div>
 
             <p><strong>Invoice Number:</strong> {selectedInvoice.invoice_number}</p>
             <p><strong>Customer:</strong> {selectedInvoice.customer_name || "N/A"}</p>
@@ -1222,18 +1441,18 @@ const processRefund = async (invoiceId) => {
               {new Date(selectedInvoice.due_date).toLocaleString()}
             </p>
 
-            <p><strong>Subtotal:</strong> {formatCurrency(selectedInvoice.subtotal)}</p>
-            <p><strong>Tax:</strong> {formatCurrency(selectedInvoice.tax_amount)}</p>
+            <p><strong>Base Price:</strong> {formatCurrency(selectedInvoice.subtotal)}</p>
+            <p><strong>GST (18%):</strong> {formatCurrency(selectedInvoice.tax_amount)}</p>
+            <p>
+              <strong>Total Before Credits:</strong>{" "}
+              {formatCurrency(
+                Number(selectedInvoice.subtotal || 0) +
+                Number(selectedInvoice.tax_amount || 0)
+              )}
+            </p>
             <p><strong>Credit Applied:</strong> {formatCurrency(selectedInvoice.credit_applied || 0)}</p>
-            <p><strong>Amount Due:</strong> {formatCurrency(selectedInvoice.total_amount)}</p>
+            <p><strong>Final Amount Due:</strong> {formatCurrency(selectedInvoice.total_amount)}</p>
             <p><strong>Status:</strong> {selectedInvoice.status?.toUpperCase()}</p>
-
-            <button
-              className="pdf-button modal-pdf"
-              onClick={() => downloadPDF(selectedInvoice)}
-            >
-              ↓ Download Invoice PDF
-            </button>
 
           </div>
         </div>

@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-
+from decimal import Decimal
 from app import models, tasks
 from app.database import Base
 
@@ -308,9 +308,9 @@ def test_invoice_is_generated_for_due_cycle(test_db):
     assert result["due_cycles_found"] == 1
     assert invoice is not None
     assert invoice.status == "unpaid"
-    assert invoice.subtotal == 500
-    assert invoice.tax_amount == 0
-    assert invoice.total_amount == 500
+    assert invoice.subtotal == Decimal("423.73")
+    assert invoice.tax_amount == Decimal("76.27")
+    assert invoice.total_amount == Decimal("500.00")
 
     audit_log = (
         test_db.query(models.AuditLog)
@@ -380,9 +380,10 @@ def test_customer_credit_is_applied_to_recurring_invoice(test_db):
 
     # Verify invoice amounts.
     assert invoice is not None
-    assert invoice.subtotal == 500
-    assert invoice.credit_applied == 200
-    assert invoice.total_amount == 300
+    assert invoice.subtotal == Decimal("423.73")
+    assert invoice.tax_amount == Decimal("76.27")
+    assert invoice.credit_applied == Decimal("200.00")
+    assert invoice.total_amount == Decimal("300.00")
     assert invoice.status == "unpaid"
 
     # Verify remaining customer credit.
@@ -686,3 +687,35 @@ def test_retry_due_payments_processes_only_eligible_payments(
     assert result["processed"] == 1
     assert result["errors"] == 0
     assert eligible.invoice_id in processed_ids
+def test_gst_is_inclusive_for_9999_plan(test_db):
+    cycle = create_billing_cycle(test_db)
+
+    subscription = (
+        test_db.query(models.Subscription)
+        .filter(models.Subscription.id == cycle.subscription_id)
+        .first()
+    )
+
+    plan = (
+        test_db.query(models.Plan)
+        .filter(models.Plan.id == subscription.plan_id)
+        .first()
+    )
+
+    plan.price = Decimal("9999.00")
+    test_db.commit()
+
+    tasks.scan_due_billing_cycles()
+
+    invoice = (
+        test_db.query(models.Invoice)
+        .filter(
+            models.Invoice.subscription_id == cycle.subscription_id
+        )
+        .first()
+    )
+
+    assert invoice is not None
+    assert invoice.subtotal == Decimal("8473.73")
+    assert invoice.tax_amount == Decimal("1525.27")
+    assert invoice.total_amount == Decimal("9999.00")

@@ -17,7 +17,7 @@ def invoice_generation_hook(
     cycle,
     subscription,
     now,
-    tax_rate_percent=0
+    tax_rate_percent=18
 ):
     """
     Generate an invoice for a due billing cycle.
@@ -62,18 +62,26 @@ def invoice_generation_hook(
     if not customer or not plan:
         raise ValueError("Customer or Plan not found")
 
-    # Calculate invoice subtotal and tax.
-    subtotal = Decimal(str(plan.price))
+    # Plan price is GST-inclusive.
+    # # Extract the base price and GST without increasing the customer price.
+    gross_total = Decimal(str(plan.price)).quantize(Decimal("0.01"))
     tax_rate = Decimal(str(tax_rate_percent))
-
-    tax_amount = (
-        subtotal * tax_rate / Decimal("100")
+    if tax_rate < Decimal("0"):
+        raise ValueError("Tax rate cannot be negative")
+    if tax_rate > Decimal("0"):
+        subtotal = (
+        gross_total * Decimal("100") /
+        (Decimal("100") + tax_rate)
     ).quantize(Decimal("0.01"))
-
-    gross_total = subtotal + tax_amount
+        tax_amount = (gross_total - subtotal).quantize(
+        Decimal("0.01"))
+    else:
+        subtotal = gross_total
+        tax_amount = Decimal("0.00")
 
     # Apply available customer credits.
     remaining_due = gross_total
+
     credit_allocations = []
     credit_applied = Decimal("0.00")
 
@@ -112,6 +120,12 @@ def invoice_generation_hook(
         remaining_due -= applied_amount
 
     total_amount = remaining_due.quantize(Decimal("0.01"))
+
+    invoice_status = (
+        "paid"
+        if remaining_due == Decimal("0.00")
+        else "unpaid"
+    )
 
     invoice_status = (
         "paid"

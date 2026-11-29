@@ -150,7 +150,7 @@ class BillingCycleStatusUpdate(BaseModel):
 
 class InvoiceCreate(BaseModel):
     subscription_id: int
-    tax_rate_percent: Decimal = Field(default=0, ge=0, le=100)
+    tax_rate_percent: Decimal = Field(default=18, ge=0, le=100)
 
 
 class InvoiceResponse(BaseModel):
@@ -202,6 +202,10 @@ class PaymentResponse(BaseModel):
 
     created_at: datetime
     updated_at: datetime
+    attempt_count: int = 0
+    next_retry_at: Optional[datetime] = None
+    last_failure_reason: Optional[str] = None
+    retry_exhausted_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
