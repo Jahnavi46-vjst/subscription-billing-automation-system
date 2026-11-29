@@ -1,6 +1,6 @@
 
 import pytest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -607,3 +607,82 @@ def test_failed_invoice_generation_can_be_retried(test_db, monkeypatch):
     )
 
     assert len(invoices) == 1
+
+
+def test_retry_due_payments_processes_only_eligible_payments(
+    test_db, monkeypatch
+):
+    cycle = create_billing_cycle(
+        test_db,
+        status="past_due"
+    )
+
+    now = datetime.now(timezone.utc)
+
+    def create_failed_payment(next_retry_at, exhausted_at=None):
+        invoice = models.Invoice(
+            subscription_id=cycle.subscription_id,
+            customer_id=cycle.customer_id,
+            invoice_date=now,
+            due_date=now,
+            subtotal=500,
+            tax_amount=0,
+            total_amount=500,
+            status="failed"
+        )
+
+        test_db.add(invoice)
+        test_db.commit()
+        test_db.refresh(invoice)
+
+        payment = models.Payment(
+            invoice_id=invoice.id,
+            amount=500,
+            payment_method="mock",
+            status="failed",
+            attempt_count=1,
+            next_retry_at=next_retry_at,
+            retry_exhausted_at=exhausted_at
+        )
+
+        test_db.add(payment)
+        test_db.commit()
+        test_db.refresh(payment)
+
+        return payment
+
+    # This payment should be retried.
+    eligible = create_failed_payment(
+        now - timedelta(minutes=5)
+    )
+
+    # This payment is not due yet.
+    create_failed_payment(
+        now + timedelta(days=1)
+    )
+
+    # This payment has exhausted its retries.
+    create_failed_payment(
+        now - timedelta(minutes=5),
+        exhausted_at=now
+    )
+
+    processed_ids = []
+
+    from app import main
+
+    def mock_process_payment(payment_data, customer, db):
+        processed_ids.append(payment_data.invoice_id)
+
+    monkeypatch.setattr(
+        main,
+        "process_mock_payment",
+        mock_process_payment
+    )
+
+    result = tasks.retry_due_payments()
+
+    assert result["checked"] == 1
+    assert result["processed"] == 1
+    assert result["errors"] == 0
+    assert eligible.invoice_id in processed_ids

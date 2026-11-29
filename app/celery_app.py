@@ -45,5 +45,10 @@ celery_app.conf.beat_schedule = {
         "schedule": timedelta(
             seconds=BILLING_SCAN_INTERVAL_SECONDS
         ),
+    },
+
+    "retry-due-payments": {
+        "task": "app.tasks.retry_due_payments",
+        "schedule": timedelta(seconds=60),
     }
 }

@@ -3,7 +3,7 @@ import calendar
 import logging
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
-
+from types import SimpleNamespace
 from app.celery_app import celery_app
 from app.database import SessionLocal
 from app import models
@@ -532,6 +532,112 @@ def scan_due_billing_cycles(as_of=None):
             "Error during scheduled billing scan"
         )
 
+        raise
+
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.tasks.retry_due_payments")
+def retry_due_payments():
+    """
+    Automatically process payment retries when their scheduled
+    retry time has arrived.
+    """
+
+    db = SessionLocal()
+
+    try:
+        now = datetime.now(timezone.utc)
+
+        due_payments = (
+            db.query(models.Payment)
+            .join(
+                models.Invoice,
+                models.Payment.invoice_id == models.Invoice.id
+            )
+            .join(
+                models.Subscription,
+                models.Invoice.subscription_id == models.Subscription.id
+            )
+            .filter(
+                models.Payment.status == "failed",
+                models.Payment.next_retry_at.isnot(None),
+                models.Payment.next_retry_at <= now,
+                models.Payment.retry_exhausted_at.is_(None),
+                models.Invoice.status == "failed",
+                models.Subscription.status == "past_due"
+            )
+            .order_by(models.Payment.next_retry_at.asc())
+            .all()
+        )
+
+        payment_ids = [payment.id for payment in due_payments]
+
+        # Import at runtime to avoid a circular import.
+        from app.main import process_mock_payment
+
+        processed = 0
+        errors = 0
+
+        for payment_id in payment_ids:
+            try:
+                payment = (
+                    db.query(models.Payment)
+                    .filter(models.Payment.id == payment_id)
+                    .first()
+                )
+
+                if not payment:
+                    continue
+                invoice = db.query(models.Invoice).filter(
+                    models.Invoice.id == payment.invoice_id
+                ).first()
+
+                if not invoice:
+                    raise ValueError(
+                        f"Invoice not found for payment ID {payment_id}"
+                    )
+
+                customer = db.query(models.Customer).filter(
+                    models.Customer.id == invoice.customer_id
+                ).first()
+
+                if not customer:
+                    raise ValueError(
+                        f"Customer not found for invoice ID {invoice.id}"
+                    )
+
+                payment_data = SimpleNamespace(
+                    invoice_id=payment.invoice_id,
+                    payment_method=payment.payment_method
+                )
+
+                process_mock_payment(payment_data, customer, db)
+                processed += 1
+
+            except Exception:
+                db.rollback()
+                errors += 1
+                logger.exception(
+                    "Automatic retry failed for payment ID %s",
+                    payment_id
+                )
+
+        result = {
+            "checked": len(payment_ids),
+            "processed": processed,
+            "errors": errors,
+            "payment_ids": payment_ids
+        }
+
+        logger.info("Payment retry scan completed: %s", result)
+
+        return result
+
+    except Exception:
+        db.rollback()
+        logger.exception("Payment retry task failed")
         raise
 
     finally:

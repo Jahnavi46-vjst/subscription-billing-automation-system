@@ -67,6 +67,7 @@ class CustomerResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+
 # -------------------------------
 # SUBSCRIPTION SCHEMAS
 # -------------------------------
@@ -104,7 +105,6 @@ class SubscriptionStatusUpdate(BaseModel):
 
 class SubscriptionPlanChange(BaseModel):
     plan_id: int = Field(gt=0)
-
     change_type: Literal["immediate", "next_cycle"] = "immediate"
 
 
@@ -176,9 +176,6 @@ class InvoiceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-
-
-
 class InvoiceStatusUpdate(BaseModel):
     status: str
 
@@ -209,8 +206,27 @@ class PaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PaymentDetailResponse(PaymentResponse):
+    invoice_number: Optional[str] = None
+    transaction_id: Optional[str] = None
+    attempt_number: Optional[int] = None
+    failure_reason: Optional[str] = None
+    attempted_at: Optional[datetime] = None
+
+
 class PaymentStatusUpdate(BaseModel):
     status: str
+
+
+class PaymentWebhookRequest(BaseModel):
+    payment_id: int
+    transaction_id: str
+    event_type: Literal[
+        "payment_success",
+        "payment_failed",
+        "payment_refunded"
+    ]
+    payload: Optional[dict] = None
 
 
 # -------------------------------
@@ -264,6 +280,11 @@ class UserSignup(BaseModel):
 class UserSignin(BaseModel):
     email: EmailStr
     password: str
+
+
+class UserPasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserResponse(BaseModel):
