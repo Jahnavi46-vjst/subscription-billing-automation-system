@@ -247,6 +247,16 @@ def get_current_user(
 
     return current_user
 
+def require_admin(
+    current_user: models.User = Depends(get_current_user)
+):
+    if (current_user.role or "").lower() != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access required"
+        )
+
+    return current_user
 
 def get_current_customer(
     current_user: models.User = Depends(get_current_user),
@@ -3349,3 +3359,198 @@ def assign_api_tags():
 
 
 assign_api_tags()
+
+
+
+
+# =====================================================
+# MILESTONE 3 - ADMIN DASHBOARD APIs
+# =====================================================
+
+def calculate_monthly_revenue(plan):
+    """Convert a plan price into its monthly recurring value."""
+    price = Decimal(str(plan.price))
+    interval = (plan.billing_interval or "").lower()
+
+    if interval == "monthly":
+        return price
+
+    if interval in ("yearly", "annual", "annually"):
+        return price / Decimal("12")
+
+    return Decimal("0")
+
+
+def get_trial_conversion_metrics(db: Session):
+    """Calculate trial conversion using subscription audit history."""
+    logs = db.query(models.AuditLog).filter(
+        models.AuditLog.entity_type == "subscription"
+    ).all()
+
+    trial_subscription_ids = set()
+    converted_subscription_ids = set()
+
+    for log in logs:
+        old_value = log.old_value or {}
+        new_value = log.new_value or {}
+
+        if not isinstance(old_value, dict):
+            old_value = {}
+
+        if not isinstance(new_value, dict):
+            new_value = {}
+
+        if (
+            log.action == "subscription_created"
+            and new_value.get("status") == "trial"
+        ):
+            trial_subscription_ids.add(log.entity_id)
+
+        if (
+            log.action == "subscription_status_changed"
+            and old_value.get("status") == "trial"
+            and new_value.get("status") == "active"
+        ):
+            converted_subscription_ids.add(log.entity_id)
+
+    total_trials = len(trial_subscription_ids)
+    converted_trials = len(
+        trial_subscription_ids & converted_subscription_ids
+    )
+
+    conversion_rate = (
+        converted_trials / total_trials * 100
+        if total_trials else 0
+    )
+
+    return {
+        "total_trials": total_trials,
+        "converted_trials": converted_trials,
+        "trial_conversion_rate": round(conversion_rate, 2)
+    }
+
+
+@app.get("/dashboard/summary", tags=["Admin Dashboard"])
+def get_dashboard_summary(
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    total_customers = db.query(models.Customer).count()
+
+    active_subscriptions = db.query(
+        models.Subscription
+    ).filter(
+        models.Subscription.status == "active"
+    ).count()
+
+    cancelled_subscriptions = db.query(
+        models.Subscription
+    ).filter(
+        models.Subscription.status == "cancelled"
+    ).count()
+
+    total_subscriptions = db.query(
+        models.Subscription
+    ).count()
+
+    # Calculate MRR from active subscriptions.
+    active_records = db.query(
+        models.Subscription,
+        models.Plan
+    ).join(
+        models.Plan,
+        models.Subscription.plan_id == models.Plan.id
+    ).filter(
+        models.Subscription.status == "active"
+    ).all()
+
+    mrr = sum(
+        (
+            calculate_monthly_revenue(plan)
+            for subscription, plan in active_records
+        ),
+        Decimal("0")
+    )
+
+    churn_rate = (
+        cancelled_subscriptions / total_subscriptions * 100
+        if total_subscriptions else 0
+    )
+
+    trial_metrics = get_trial_conversion_metrics(db)
+
+    return {
+        "total_customers": total_customers,
+        "active_subscriptions": active_subscriptions,
+        "cancelled_subscriptions": cancelled_subscriptions,
+        "mrr": round(float(mrr), 2),
+        "churn_rate": round(churn_rate, 2),
+        "trial_conversion_rate": trial_metrics[
+            "trial_conversion_rate"
+        ]
+    }
+
+
+@app.get("/dashboard/revenue-by-plan", tags=["Admin Dashboard"])
+def get_revenue_by_plan(
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    records = db.query(
+        models.Subscription,
+        models.Plan
+    ).join(
+        models.Plan,
+        models.Subscription.plan_id == models.Plan.id
+    ).filter(
+        models.Subscription.status == "active"
+    ).all()
+
+    revenue = {}
+
+    for subscription, plan in records:
+        plan_name = plan.name
+
+        if plan_name not in revenue:
+            revenue[plan_name] = Decimal("0")
+
+        revenue[plan_name] += calculate_monthly_revenue(plan)
+
+    return [
+        {
+            "plan": plan_name,
+            "revenue": round(float(amount), 2)
+        }
+        for plan_name, amount in revenue.items()
+    ]
+
+
+@app.get("/dashboard/subscription-metrics", tags=["Admin Dashboard"])
+def get_subscription_metrics(
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    statuses = ["active", "trial", "past_due", "cancelled"]
+
+    metrics = {
+        status: db.query(models.Subscription).filter(
+            models.Subscription.status == status
+        ).count()
+        for status in statuses
+    }
+
+    total_subscriptions = sum(metrics.values())
+
+    metrics["total_subscriptions"] = total_subscriptions
+
+    metrics["churn_rate"] = round(
+        metrics["cancelled"] / total_subscriptions * 100,
+        2
+    ) if total_subscriptions else 0
+
+    metrics.update(get_trial_conversion_metrics(db))
+
+    return metrics
+
+
+

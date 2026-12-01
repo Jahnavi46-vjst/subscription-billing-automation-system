@@ -23,7 +23,13 @@ function Login() {
 
       localStorage.setItem("access_token", response.data.access_token);
 
-      navigate("/dashboard");
+      const userResponse = await API.get("/auth/me");
+
+      if (userResponse.data.role === "admin") {
+        navigate("/admin-dashboard");
+      } else {
+        navigate("/dashboard");
+    }
     } catch (err) {
       setError(
         err.response?.data?.detail || "Login failed. Please try again."
